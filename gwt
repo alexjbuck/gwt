@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+#
+# gwt - git worktree wrapper
+# Checks out branches into sibling directories named after the branch
+#
+# Usage:
+#   gwt <branch>           # checkout existing branch
+#   gwt -b <branch>        # create new branch and worktree
+#   gwt -l                 # list worktrees
+#   gwt -r <branch>        # remove worktree by branch name
+#   gwt -h                 # help
+
+set -euo pipefail
+
+usage() {
+    cat <<EOF
+Usage: gwt [OPTIONS] <branch>
+
+Manage git worktrees with branch-named directories.
+
+Options:
+    -b <branch>    Create a new branch and worktree
+    -l             List all worktrees
+    -r <branch>    Remove worktree by branch name
+    --no-prefix    Don't prefix directory with repo name
+    -h             Show this help
+
+By default, directories are named <repo>-<branch> to avoid confusion
+when working with multiple repositories.
+
+Examples:
+    gwt main                 # checkout 'main' to ../myrepo-main/
+    gwt feat/new-api         # checkout to ../myrepo-feat_new-api/
+    gwt -b fix/bug-123       # create new branch at ../myrepo-fix_bug-123/
+    gwt -r feat/old-branch   # remove worktree for branch
+    gwt --no-prefix main     # checkout to ../main/ (no repo prefix)
+EOF
+}
+
+# Convert branch name to directory-safe name
+branch_to_dirname() {
+    local branch="$1"
+    local use_prefix="$2"
+    local dirname="${branch//\//_}"
+
+    if [[ "$use_prefix" == "true" ]]; then
+        local repo_name
+        repo_name="$(get_repo_name)"
+        echo "${repo_name}-${dirname}"
+    else
+        echo "$dirname"
+    fi
+}
+
+# Get the repository name from the main worktree (works from any worktree)
+get_repo_name() {
+    local git_common_dir
+    git_common_dir="$(git rev-parse --path-format=absolute --git-common-dir)"
+    basename "$(dirname "$git_common_dir")"
+}
+
+# Get the parent directory where worktrees should live
+get_worktree_root() {
+    dirname "$(git rev-parse --show-toplevel)"
+}
+
+# Ensure we're in a git repository
+require_git_repo() {
+    if ! git rev-parse --git-dir &>/dev/null; then
+        echo "Error: not in a git repository" >&2
+        exit 1
+    fi
+}
+
+cmd_add() {
+    local create_flag="$1"
+    local branch="$2"
+    local use_prefix="$3"
+
+    if [[ -z "$branch" ]]; then
+        echo "Error: branch name required" >&2
+        usage
+        exit 1
+    fi
+
+    local dirname
+    dirname="$(branch_to_dirname "$branch" "$use_prefix")"
+    local worktree_root
+    worktree_root="$(get_worktree_root)"
+    local target="$worktree_root/$dirname"
+    
+    if [[ -d "$target" ]]; then
+        echo "Error: directory already exists: $target" >&2
+        echo "Hint: cd \"$target\" or remove it first" >&2
+        exit 1
+    fi
+    
+    if [[ -n "$create_flag" ]]; then
+        git worktree add -b "$branch" "$target" 
+    else
+        git worktree add "$target" "$branch"
+    fi
+    
+    echo "$target"
+}
+
+cmd_list() {
+    git worktree list
+}
+
+cmd_remove() {
+    local branch="$1"
+    local use_prefix="$2"
+
+    if [[ -z "$branch" ]]; then
+        echo "Error: branch name required" >&2
+        exit 1
+    fi
+
+    local dirname
+    dirname="$(branch_to_dirname "$branch" "$use_prefix")"
+    local worktree_root
+    worktree_root="$(get_worktree_root)"
+    local target="$worktree_root/$dirname"
+    
+    if [[ ! -d "$target" ]]; then
+        echo "Error: worktree directory not found: $target" >&2
+        exit 1
+    fi
+    
+    git worktree remove "$target"
+    echo "Removed worktree: $target"
+}
+
+main() {
+    local action="add"
+    local create_flag=""
+    local branch=""
+    local use_prefix="true"
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            -l|--list)
+                action="list"
+                shift
+                ;;
+            -r|--remove)
+                action="remove"
+                shift
+                branch="$1"
+                shift
+                ;;
+            -b)
+                create_flag="-b"
+                shift
+                branch="$1"
+                shift
+                ;;
+            --no-prefix)
+                use_prefix="false"
+                shift
+                ;;
+            -*)
+                echo "Error: unknown option: $1" >&2
+                usage
+                exit 1
+                ;;
+            *)
+                branch="$1"
+                shift
+                ;;
+        esac
+    done
+
+    require_git_repo
+
+    case "$action" in
+        add)
+            cmd_add "$create_flag" "$branch" "$use_prefix"
+            ;;
+        list)
+            cmd_list
+            ;;
+        remove)
+            cmd_remove "$branch" "$use_prefix"
+            ;;
+    esac
+}
+
+main "$@"
